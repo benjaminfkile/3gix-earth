@@ -121,6 +121,55 @@ describe("FlyController", () => {
     expect(a.tilt).toBeCloseTo(rad(10) + 50 * DRAG_LOOK, 6);
   });
 
+  it("adds up the looks that come between two ticks", () => {
+    // The renderer's pose is a tick old and a set camera applies at the next tick.
+    const position = toPosition({ lat: rad(46.87), lon: rad(-113.99), height: ELEVATION + 500 });
+    let ticked: Pose = { frameId: 4, position, orientation: orientationFrom(position, 0, rad(10)), speed: 500 };
+    let pending: Pose | null = null;
+    const r = {
+      setCamera: vi.fn((p: Pose) => {
+        pending = p;
+      }),
+      getCamera: vi.fn(() => ticked),
+      surfaceHeight: vi.fn(() => ({ height: ELEVATION, level: 10, finer: false })),
+      setFlightInput: vi.fn(),
+      setSpeed: vi.fn(),
+    };
+    const tick = () => {
+      if (pending) ticked = pending;
+      pending = null;
+    };
+    const fly = new FlyController(r as unknown as FlyRenderer);
+    fly.look(40, 0);
+    fly.look(30, 10);
+    fly.look(30, 10);
+    tick();
+    let a = headingTilt(ticked.position, ticked.orientation as Quat);
+    expect(a.heading).toBeCloseTo(100 * DRAG_LOOK, 6);
+    expect(a.tilt).toBeCloseTo(rad(10) + 20 * DRAG_LOOK, 6);
+    // And on from the ticked pose.
+    fly.look(-50, 0);
+    tick();
+    a = headingTilt(ticked.position, ticked.orientation as Quat);
+    expect(a.heading).toBeCloseTo(50 * DRAG_LOOK, 6);
+    // Something else turned the camera: the state is taken from the pose again.
+    ticked = { ...ticked, orientation: orientationFrom(position, rad(90), rad(20)) };
+    fly.look(10, 0);
+    tick();
+    a = headingTilt(ticked.position, ticked.orientation as Quat);
+    expect(a.heading).toBeCloseTo(rad(90) + 10 * DRAG_LOOK, 6);
+    expect(a.tilt).toBeCloseTo(rad(20), 6);
+  });
+
+  it("writes a look with the speed last set, not the pose's older one", () => {
+    const { fly, r, pose } = setup(500);
+    // The pose still has the speed from before the height set it.
+    expect(pose().speed).toBe(1);
+    expect(r.setSpeed).toHaveBeenLastCalledWith(speedFor(500));
+    fly.look(10, 0);
+    expect(r.setCamera).toHaveBeenLastCalledWith(expect.objectContaining({ speed: speedFor(500) }), { ride: true });
+  });
+
   it("turns with the arrow keys each frame until let go, without a flight input", () => {
     const { fly, r, pose, run, frames } = setup();
     fly.keyDown("ArrowLeft");

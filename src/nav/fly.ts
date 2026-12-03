@@ -109,10 +109,15 @@ export class FlyController {
   private boost = false;
   private speed = 0;
   private sent: FlightInput | null = null;
-  /** The look state, and the orientation last written from it (null until the first look). */
+  /**
+   * The look state, the orientation last written from it, and the
+   * orientation the camera had when it was written (both null until the
+   * first look).
+   */
   private heading = 0;
   private tilt = 0;
   private written: Quat | null = null;
+  private writtenOver: Quat | null = null;
   private cancelFrame: (() => void) | null = null;
 
   constructor(
@@ -190,12 +195,20 @@ export class FlyController {
    * camera's right axis (radians; positive right and down), with no roll.
    * The state is taken again from the pose when something else turned the
    * camera since the last look (the compass, a flight).
+   *
+   * `getCamera` is the pose of the last tick and `setCamera` applies at the
+   * next one, so several looks can come between two ticks: the pose then
+   * still has the orientation the last look was written over, and the
+   * looks add up. The pose's speed is also a tick old, so the speed last
+   * set from the height is written with the pose, or `setCamera` would put
+   * the old speed back.
    */
   turn(dHeading: number, dTilt: number): void {
     const pose = this.r.getCamera();
     if (pose.frameId !== EARTH_FRAME) return;
     const q = pose.orientation as Quat;
-    if (!this.written || q.some((v, i) => v !== this.written![i])) {
+    const same = (a: Quat | null) => a !== null && q.every((v, i) => v === a[i]);
+    if (!same(this.written) && !same(this.writtenOver)) {
       const ht = headingTilt(pose.position, q);
       this.heading = ht.heading;
       this.tilt = ht.tilt;
@@ -205,7 +218,8 @@ export class FlyController {
     this.tilt = Math.max(-MAX_LOOK_TILT, Math.min(MAX_LOOK_TILT, this.tilt + dTilt));
     const next = turned(pose, this.heading, this.tilt);
     this.written = next.orientation as Quat;
-    this.r.setCamera(next, RIDE);
+    this.writtenOver = q;
+    this.r.setCamera(this.speed > 0 ? { ...next, speed: this.speed } : next, RIDE);
   }
 
   /** Lets go of every key, the stick, and boost, and clears the renderer's flight input. */
