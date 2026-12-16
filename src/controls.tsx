@@ -4,7 +4,7 @@
 import { useState, type ReactNode } from "react";
 import { Box, Button, ButtonBase, FormControlLabel, IconButton, Paper, Popover, Stack, Switch, ToggleButton, ToggleButtonGroup, Tooltip, Typography, type SxProps, type Theme } from "@mui/material";
 import type { NavMode } from "./mode";
-import { formatAngle, formatLength, latLonText, type Readout } from "./view";
+import { formatAngle, formatLength, googleMapsUrl, latLonText, type Readout } from "./view";
 import { deg } from "./geo/wgs84";
 
 /** Insets from the view's edges that keep clear of a phone's notch and home bar. */
@@ -32,15 +32,15 @@ export function PanelButton({ label, sx, children }: { label: string; sx: SxProp
   );
 }
 
-export function ReadoutPanel({ readout, onCopy }: { readout: Readout; onCopy: (text: string) => void }) {
+export function ReadoutPanel({ readout, onCopy, fov }: { readout: Readout; onCopy: (text: string) => void; fov?: number }) {
   return (
     <Paper sx={{ position: "absolute", left: inset.left(8), bottom: inset.bottom(8), opacity: 0.9 }}>
-      <ReadoutBody readout={readout} onCopy={onCopy} />
+      <ReadoutBody readout={readout} onCopy={onCopy} fov={fov} />
     </Paper>
   );
 }
 
-export function ReadoutBody({ readout, onCopy }: { readout: Readout; onCopy: (text: string) => void }) {
+export function ReadoutBody({ readout, onCopy, fov }: { readout: Readout; onCopy: (text: string) => void; fov?: number }) {
   return (
     <>
       <Tooltip title="Copy lat, lon">
@@ -63,6 +63,16 @@ export function ReadoutBody({ readout, onCopy }: { readout: Readout; onCopy: (te
           </Typography>
         </ButtonBase>
       </Tooltip>
+      {fov !== undefined && (
+        <Stack direction="row" spacing={1} sx={{ px: 1.5, pb: 1 }}>
+          <Button size="small" component="a" href={googleMapsUrl(readout, fov)} target="_blank" rel="noreferrer">
+            Open in Google Maps
+          </Button>
+          <Button size="small" onClick={() => onCopy(googleMapsUrl(readout, fov))}>
+            Copy link
+          </Button>
+        </Stack>
+      )}
     </>
   );
 }

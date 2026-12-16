@@ -394,7 +394,7 @@ export default function EarthApp() {
       onDelete: (id: string) => setBookmarks((l) => removeBookmark(l, id)),
     };
     const sheetTabs: SheetTab[] = [
-      ...(readout ? [{ label: "Readout", body: <ReadoutBody readout={readout} onCopy={copy} /> }] : []),
+      ...(readout ? [{ label: "Readout", body: <ReadoutBody readout={readout} onCopy={copy} fov={renderer?.getFov()} /> }] : []),
       ...(timeBody ? [{ label: "Time", body: timeBody }] : []),
       { label: "Layers", body: layersBody },
       { label: "Bookmarks", body: <BookmarksBody {...bookmarksProps} /> },
@@ -428,7 +428,7 @@ export default function EarthApp() {
           <BottomSheet tabs={sheetTabs} />
         ) : (
           <>
-            {readout && <ReadoutPanel readout={readout} onCopy={copy} />}
+            {readout && <ReadoutPanel readout={readout} onCopy={copy} fov={renderer?.getFov()} />}
             <Settings {...settingsProps} />
             <BookmarksPanel {...bookmarksProps} />
             {timeBody && (

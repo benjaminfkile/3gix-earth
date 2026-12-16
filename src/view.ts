@@ -61,6 +61,22 @@ export function latLonText(lat: number, lon: number): string {
   return `${deg(lat).toFixed(5)}, ${deg(lon).toFixed(5)}`;
 }
 
+/**
+ * A Google Maps link to the 3D satellite view from the same camera: the
+ * position, altitude, field of view, heading, and tilt. Google's tilt runs
+ * from straight down (0) to the horizon (90), so a view above the horizon
+ * is given as the horizon. Google takes the altitude above mean sea level;
+ * this gives the height above the ellipsoid, so the two differ by the geoid
+ * there (tens of meters).
+ */
+export function googleMapsUrl(r: Readout, fovDeg: number): string {
+  const altitude = Math.max(1, r.elevation + r.height);
+  const tilt = Math.min(90, Math.max(0, 90 - deg(r.tilt)));
+  const heading = ((deg(r.heading) % 360) + 360) % 360;
+  const at = `${deg(r.lat).toFixed(7)},${deg(r.lon).toFixed(7)},${altitude.toFixed(0)}a,${fovDeg.toFixed(1)}y,${heading.toFixed(2)}h,${tilt.toFixed(2)}t`;
+  return `https://www.google.com/maps/@${at}/data=!3m1!1e3`;
+}
+
 // Address bar (section 6).
 
 /** The place in a query string, or null when it does not hold a full, valid one. */

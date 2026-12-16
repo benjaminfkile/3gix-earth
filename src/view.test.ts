@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Pose, Vec3 } from "3gix-renderer";
 import { orientationFrom } from "./geo/enu";
 import { deg, fromPosition, rad, toPosition } from "./geo/wgs84";
-import { debugFromSearch, debugView, placeFromSearch, poseOf, readoutOf, searchWithPlace, throttle, turned } from "./view";
+import { debugFromSearch, debugView, googleMapsUrl, placeFromSearch, poseOf, readoutOf, searchWithPlace, throttle, turned } from "./view";
 import { headingTilt, type Quat } from "./geo/enu";
 
 const flat = { surfaceHeight: () => ({ height: 1000, level: 10, finer: false }) };
@@ -11,6 +11,18 @@ function poseAt(latDeg: number, lonDeg: number, height: number, headingDeg: numb
   const position = toPosition({ lat: rad(latDeg), lon: rad(lonDeg), height });
   return { frameId: 4, position, orientation: orientationFrom(position, rad(headingDeg), rad(tiltDeg)), speed: 10 };
 }
+
+describe("the Google Maps link", () => {
+  it("gives the camera's position, altitude, field of view, heading, and Google's tilt", () => {
+    const r = readoutOf(flat, poseAt(46.8721, -113.994, 21_000, 90, 30));
+    expect(googleMapsUrl(r, 45)).toBe("https://www.google.com/maps/@46.8721000,-113.9940000,21000a,45.0y,90.00h,60.00t/data=!3m1!1e3");
+  });
+
+  it("gives a view above the horizon as the horizon, and straight down as 0", () => {
+    expect(googleMapsUrl(readoutOf(flat, poseAt(10, 20, 5000, 0, -20)), 45)).toContain(",90.00t/");
+    expect(googleMapsUrl(readoutOf(flat, poseAt(10, 20, 5000, 0, 90)), 45)).toContain(",0.00t/");
+  });
+});
 
 describe("readout and placement", () => {
   it("reads height above the ground and the elevation", () => {
