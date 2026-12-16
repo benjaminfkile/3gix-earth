@@ -322,6 +322,8 @@ export default function EarthApp() {
   const refreshReadout = useCallback(() => {
     const r = rendererRef.current;
     if (!r) return;
+    // The ground under a still camera may have just loaded or changed.
+    flyRef.current?.refresh();
     const pose = r.getCamera();
     if (pose.frameId === EARTH_FRAME) throttles.readout.push(pose);
   }, [throttles]);

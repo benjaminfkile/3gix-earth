@@ -150,6 +150,61 @@ describe("FlyController", () => {
     expect(r.setCamera).not.toHaveBeenCalled();
   });
 
+  it("while moving, sets the height for the ground the next tick reaches, so the picture is never a tick of slope behind", () => {
+    // The ground rises 1 m for every meter east; each tick moves 2 m east.
+    const lat = rad(46.87);
+    const lon0 = rad(-113.99);
+    const mPerRad = 6_378_137 * Math.cos(lat);
+    const groundAt = (lon: number) => ELEVATION + (lon - lon0) * mPerRad;
+    for (const walk of [true, false]) {
+      let pose: Pose = { frameId: 4, position: [0, 0, 0], orientation: [0, 0, 0, 1], speed: 5 };
+      const place = (east: number, height: number) => {
+        const position = toPosition({ lat, lon: lon0 + east / mPerRad, height });
+        pose = { ...pose, position, orientation: orientationFrom(position, rad(90), 0) };
+      };
+      place(0, ELEVATION + CLEARANCE);
+      const r = {
+        setCamera: vi.fn((p: Pose) => {
+          pose = p;
+        }),
+        getCamera: vi.fn(() => pose),
+        surfaceHeight: vi.fn((_f: number, d: number[]) => ({ height: groundAt(Math.atan2(d[1], d[0])), level: 10, finer: false })),
+        setFlightInput: vi.fn(),
+        setSpeed: vi.fn(),
+      };
+      const fly = new FlyController(r as unknown as FlyRenderer, { speed: 120, walk });
+      fly.keyDown("KeyW");
+      let east = 0;
+      const drawn: number[] = [];
+      for (let tick = 0; tick < 6; tick++) {
+        // The tick: the camera moves 2 m east at the height it was left at, is drawn, and the event comes.
+        east += 2;
+        place(east, fromPosition(pose.position).height);
+        drawn.push(fromPosition(pose.position).height - groundAt(lon0 + east / mPerRad));
+        fly.onCamera(pose);
+      }
+      // The first move is not known ahead; from the third tick on the camera is drawn at the clearance.
+      for (const above of drawn.slice(2)) expect(above).toBeCloseTo(CLEARANCE, 2);
+      // Letting go: no step is expected, so the height is the one for the ground here.
+      fly.keyUp("KeyW");
+      fly.onCamera(pose);
+      const above = fromPosition(pose.position).height - groundAt(lon0 + east / mPerRad);
+      // Walking comes back to the clearance; a flight is only ever lifted, never brought down.
+      if (walk) expect(above).toBeCloseTo(CLEARANCE, 2);
+      else expect(above).toBeGreaterThanOrEqual(CLEARANCE - 1e-6);
+    }
+  });
+
+  it("comes down when the ground loads under a still camera", () => {
+    const { r, pose } = setup(500, rad(10), { speed: 5 });
+    r.surfaceHeight.mockReturnValue(null);
+    const walk = new FlyController(r as unknown as FlyRenderer, { speed: 5, walk: true });
+    expect(r.setCamera).not.toHaveBeenCalled();
+    r.surfaceHeight.mockReturnValue({ height: ELEVATION, level: 10, finer: false });
+    walk.refresh();
+    expect(fromPosition(pose().position).height).toBeCloseTo(ELEVATION + CLEARANCE, 6);
+  });
+
   it("walking waits for the ground to load before coming down, and leaves a flight to a place alone", () => {
     const { fly, r, pose } = setup(500, rad(10), { speed: 5 });
     r.surfaceHeight.mockReturnValue(null);
