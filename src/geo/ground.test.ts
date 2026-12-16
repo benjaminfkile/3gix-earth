@@ -25,6 +25,25 @@ describe("groundUnder", () => {
     expect(d[0] * up[0] + d[1] * up[1] + d[2] * up[2]).toBeCloseTo(1, 9);
   });
 
+  it("takes the top of solid ice over the rock as the ground, and never the top of water", () => {
+    const surfaceHeight = () => ({ height: -300, level: 12, finer: false });
+    const layers = () => [
+      { id: "rock", kind: "plain" as const },
+      { id: "water", kind: "sheet" as const },
+      { id: "ice", kind: "sheet" as const },
+    ];
+    const top = (state: "solid" | "fluid", height: number) => ({ height, thickness: height + 300, state, level: 12, finer: false });
+    const sheetTop = vi.fn((_f: number, layer: string) => (layer === "ice" ? top("solid", 2400) : layer === "water" ? top("fluid", 0) : null));
+    expect(groundUnder({ surfaceHeight, layers, sheetTop }, p).elevation).toBe(2400);
+    expect(sheetTop).toHaveBeenCalledTimes(2);
+    // Water only: the bottom.
+    const water = (_f: number, layer: string) => (layer === "water" ? top("fluid", 0) : null);
+    expect(groundUnder({ surfaceHeight, layers, sheetTop: water }, p).elevation).toBe(-300);
+    // Ice lower than the rock there (not drawn over it): the rock.
+    const thin = (_f: number, layer: string) => (layer === "ice" ? top("solid", -400) : null);
+    expect(groundUnder({ surfaceHeight, layers, sheetTop: thin }, p).elevation).toBe(-300);
+  });
+
   it("falls back to the reference ellipsoid", () => {
     const g = groundUnder({ surfaceHeight: () => null }, p);
     expect(g.elevation).toBe(0);

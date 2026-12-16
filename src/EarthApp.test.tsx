@@ -273,7 +273,7 @@ describe("EarthApp", () => {
     fireEvent.keyDown(view, { code: "KeyE" });
     expect(mock.renderer.setFlightInput).not.toHaveBeenCalled();
     // The renderer holds the walk at the clearance; the app never moves the camera for the ground.
-    expect(mock.renderer.setSurfaceClearance).toHaveBeenLastCalledWith(1.8288, { hold: true });
+    expect(mock.renderer.setSurfaceClearance).toHaveBeenLastCalledWith(1.8288, { hold: true, solidSheets: true });
     expect(mock.renderer.setCamera).not.toHaveBeenCalled();
     unmount();
 

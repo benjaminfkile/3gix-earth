@@ -108,17 +108,17 @@ describe("FlyController", () => {
   it("has the renderer stop a flight 6 feet above the ground, and hold a walk there", () => {
     expect(CLEARANCE).toBeCloseTo(6 * 0.3048, 9);
     const flying = setup();
-    expect(flying.r.setSurfaceClearance).toHaveBeenLastCalledWith(CLEARANCE, { hold: false });
+    expect(flying.r.setSurfaceClearance).toHaveBeenLastCalledWith(CLEARANCE, { hold: false, solidSheets: true });
     const walking = setup(500, rad(10), { speed: 5, walk: true });
-    expect(walking.r.setSurfaceClearance).toHaveBeenLastCalledWith(CLEARANCE, { hold: true });
+    expect(walking.r.setSurfaceClearance).toHaveBeenLastCalledWith(CLEARANCE, { hold: true, solidSheets: true });
     // The camera itself is never written for the ground: the renderer does it in its tick.
     walking.fly.onCamera(walking.pose());
     expect(walking.r.setCamera).not.toHaveBeenCalled();
     // A flight to a place owns the camera: no clearance until it lets go.
     walking.fly.hold(true);
-    expect(walking.r.setSurfaceClearance).toHaveBeenLastCalledWith(null, { hold: true });
+    expect(walking.r.setSurfaceClearance).toHaveBeenLastCalledWith(null, { hold: true, solidSheets: true });
     walking.fly.hold(false);
-    expect(walking.r.setSurfaceClearance).toHaveBeenLastCalledWith(CLEARANCE, { hold: true });
+    expect(walking.r.setSurfaceClearance).toHaveBeenLastCalledWith(CLEARANCE, { hold: true, solidSheets: true });
     walking.fly.dispose();
     expect(walking.r.setSurfaceClearance).toHaveBeenLastCalledWith(null);
   });

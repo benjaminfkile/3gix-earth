@@ -170,7 +170,8 @@ export class FlyController {
 
   /** Flying stops at the clearance; walking is held at it. Off while a flight to a place owns the camera. */
   private applyClearance(): void {
-    this.r.setSurfaceClearance(this.held ? null : CLEARANCE, { hold: this.walk });
+    // Ice is ground (a solid sheet's top); water is not: the camera goes through it to the bottom.
+    this.r.setSurfaceClearance(this.held ? null : CLEARANCE, { hold: this.walk, solidSheets: true });
   }
 
   /** The `camera` event: walking, the held input follows the tilt (something else may have turned the camera). */
