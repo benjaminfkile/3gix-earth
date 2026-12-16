@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { Pose } from "3gix-renderer";
 import { enu, headingTilt, orientationFrom, rotate, type Quat } from "../geo/enu";
 import { fromPosition, rad, toPosition } from "../geo/wgs84";
-import { DRAG_LOOK, FlyController, KEY_LOOK, MAX_LOOK_TILT, arrowLook, attachFly, flightInput, stickVector, type FlyRenderer } from "./fly";
-import { speedFor } from "./math";
+import { DRAG_LOOK, FlyController, KEY_LOOK, MAX_LOOK_TILT, MAX_SPEED, MIN_SPEED, WHEEL_SPEED, arrowLook, attachFly, flightInput, stickVector, type FlyOptions, type FlyRenderer } from "./fly";
+import { CLEARANCE } from "./math";
 
 const ELEVATION = 1000;
 
@@ -15,7 +15,7 @@ function roll(p: Pose): number {
   return Math.asin(right[0] * up[0] + right[1] * up[1] + right[2] * up[2]);
 }
 
-function setup(height = 500, tilt = rad(10)) {
+function setup(height = 500, tilt = rad(10), options: FlyOptions = { speed: 120 }) {
   const position = toPosition({ lat: rad(46.87), lon: rad(-113.99), height: ELEVATION + height });
   let pose: Pose = { frameId: 4, position, orientation: orientationFrom(position, 0, tilt), speed: 1 };
   const frames: Array<() => void> = [];
@@ -24,11 +24,11 @@ function setup(height = 500, tilt = rad(10)) {
       pose = p;
     }),
     getCamera: vi.fn(() => pose),
-    surfaceHeight: vi.fn(() => ({ height: ELEVATION, level: 10, finer: false })),
+    surfaceHeight: vi.fn((): { height: number; level: number; finer: boolean } | null => ({ height: ELEVATION, level: 10, finer: false })),
     setFlightInput: vi.fn(),
     setSpeed: vi.fn(),
   };
-  const fly = new FlyController(r as unknown as FlyRenderer, (fn) => {
+  const fly = new FlyController(r as unknown as FlyRenderer, options, (fn) => {
     frames.push(fn);
     return () => frames.splice(frames.indexOf(fn), 1);
   });
@@ -73,25 +73,112 @@ describe("flightInput", () => {
 });
 
 describe("FlyController", () => {
-  it("sets the speed from the height above the ground", () => {
+  it("flies at the speed it was given, whatever the height", () => {
     const { fly, r, pose } = setup(500);
-    expect(r.setSpeed).toHaveBeenLastCalledWith(speedFor(500));
-    const p = toPosition({ lat: rad(46.87), lon: rad(-113.99), height: ELEVATION + 200_000 });
-    fly.onCamera({ ...pose(), position: p });
-    expect(r.setSpeed.mock.calls.at(-1)?.[0]).toBeCloseTo(speedFor(200_000), 3);
-    expect(speedFor(200_000) / speedFor(500)).toBeCloseTo(400);
+    expect(r.setSpeed).toHaveBeenCalledTimes(1);
+    expect(r.setSpeed).toHaveBeenLastCalledWith(120);
+    for (const h of [3, 200_000]) {
+      fly.onCamera({ ...pose(), position: toPosition({ lat: rad(46.87), lon: rad(-113.99), height: ELEVATION + h }) });
+    }
+    expect(r.setSpeed).toHaveBeenCalledTimes(1);
+    expect(r.setCamera).not.toHaveBeenCalled();
   });
 
-  it("lifts a pose that comes within 2 m of the ground", () => {
+  it("sets the speed from the slider and the wheel, inside the limits", () => {
+    const onSpeed = vi.fn();
+    const { fly, r } = setup(500, rad(10), { speed: 100, onSpeed });
+    fly.wheel(-1);
+    expect(fly.getSpeed()).toBeCloseTo(100 * WHEEL_SPEED, 9);
+    expect(r.setSpeed).toHaveBeenLastCalledWith(fly.getSpeed());
+    expect(onSpeed).toHaveBeenLastCalledWith(fly.getSpeed());
+    fly.wheel(2);
+    expect(fly.getSpeed()).toBeCloseTo(100 / WHEEL_SPEED, 9);
+    // The slider does not report back to itself.
+    onSpeed.mockClear();
+    fly.setSpeed(1e12);
+    expect(fly.getSpeed()).toBe(MAX_SPEED);
+    fly.setSpeed(0);
+    expect(fly.getSpeed()).toBe(MIN_SPEED);
+    expect(onSpeed).not.toHaveBeenCalled();
+    fly.wheel(2);
+    expect(fly.getSpeed()).toBe(MIN_SPEED);
+    expect(onSpeed).not.toHaveBeenCalled();
+  });
+
+  it("stops a flight at 6 feet above the ground, and no higher", () => {
     const { fly, r, pose } = setup();
     const low = toPosition({ lat: rad(46.87), lon: rad(-113.99), height: ELEVATION + 0.5 });
     fly.onCamera({ ...pose(), position: low });
     expect(r.setCamera).toHaveBeenCalledTimes(1);
     expect(r.setCamera.mock.calls[0][1]).toEqual({ ride: true });
-    expect(fromPosition(pose().position).height).toBeCloseTo(ELEVATION + 2, 6);
+    expect(CLEARANCE).toBeCloseTo(6 * 0.3048, 9);
+    expect(fromPosition(pose().position).height).toBeCloseTo(ELEVATION + CLEARANCE, 6);
     r.setCamera.mockClear();
     fly.onCamera(pose());
     expect(r.setCamera).not.toHaveBeenCalled();
+  });
+
+  it("a look right after the ground moved the camera keeps the ground's position", () => {
+    // The pose read is a tick old: it still has the position from before the lift.
+    const position = toPosition({ lat: rad(46.87), lon: rad(-113.99), height: ELEVATION + 0.5 });
+    const ticked: Pose = { frameId: 4, position, orientation: orientationFrom(position, 0, rad(10)), speed: 120 };
+    const written: Pose[] = [];
+    const r = {
+      setCamera: vi.fn((p: Pose) => void written.push(p)),
+      getCamera: vi.fn(() => ticked),
+      surfaceHeight: vi.fn(() => ({ height: ELEVATION, level: 10, finer: false })),
+      setFlightInput: vi.fn(),
+      setSpeed: vi.fn(),
+    };
+    const fly = new FlyController(r as unknown as FlyRenderer, { speed: 120 });
+    fly.look(10, 0);
+    expect(written).toHaveLength(2);
+    expect(fromPosition(written[1].position).height).toBeCloseTo(ELEVATION + CLEARANCE, 6);
+    expect(headingTilt(written[1].position, written[1].orientation as Quat).heading).toBeCloseTo(10 * DRAG_LOOK, 6);
+  });
+
+  it("walking holds the camera at 6 feet above the ground, from above and from below", () => {
+    const { fly, r, pose } = setup(500, rad(10), { speed: 5, walk: true });
+    expect(fromPosition(pose().position).height).toBeCloseTo(ELEVATION + CLEARANCE, 6);
+    expect(r.setCamera).toHaveBeenLastCalledWith(expect.objectContaining({ speed: 5 }), { ride: true });
+    for (const h of [0.2, 40]) {
+      fly.onCamera({ ...pose(), position: toPosition({ lat: rad(46.87), lon: rad(-113.99), height: ELEVATION + h }) });
+      expect(fromPosition(pose().position).height).toBeCloseTo(ELEVATION + CLEARANCE, 6);
+    }
+    r.setCamera.mockClear();
+    fly.onCamera(pose());
+    expect(r.setCamera).not.toHaveBeenCalled();
+  });
+
+  it("walking waits for the ground to load before coming down, and leaves a flight to a place alone", () => {
+    const { fly, r, pose } = setup(500, rad(10), { speed: 5 });
+    r.surfaceHeight.mockReturnValue(null);
+    const walk = new FlyController(r as unknown as FlyRenderer, { speed: 5, walk: true });
+    expect(r.setCamera).not.toHaveBeenCalled();
+    r.surfaceHeight.mockReturnValue({ height: ELEVATION, level: 10, finer: false });
+    walk.hold(true);
+    walk.onCamera(pose());
+    expect(r.setCamera).not.toHaveBeenCalled();
+    walk.hold(false);
+    expect(fromPosition(pose().position).height).toBeCloseTo(ELEVATION + CLEARANCE, 6);
+    fly.dispose();
+  });
+
+  it("walking moves level along the heading whatever the tilt, and has no up and down keys", () => {
+    const { fly, r } = setup(500, rad(30), { speed: 5, walk: true });
+    expect(fly.keyDown("KeyE")).toBe(true);
+    expect(r.setFlightInput).not.toHaveBeenCalled();
+    fly.keyDown("KeyW");
+    let sent = r.setFlightInput.mock.calls.at(-1)?.[0] as { move: number[] };
+    expect(sent.move[0]).toBe(0);
+    expect(sent.move[1]).toBeCloseTo(Math.sin(rad(30)), 9);
+    expect(sent.move[2]).toBeCloseTo(-Math.cos(rad(30)), 9);
+    // Looking down further: the input follows the tilt.
+    fly.look(0, rad(20) / DRAG_LOOK);
+    sent = r.setFlightInput.mock.calls.at(-1)?.[0] as { move: number[] };
+    expect(sent.move[1]).toBeCloseTo(Math.sin(rad(50)), 6);
+    expect(sent.move[2]).toBeCloseTo(-Math.cos(rad(50)), 6);
+    expect(flightInput(new Set(["KeyD", "KeyE", "Space"]), undefined, false, rad(30)).move).toEqual([1, 0, 0]);
   });
 
   it("holds the flight input for keys and clears it when everything is let go", () => {
@@ -139,7 +226,7 @@ describe("FlyController", () => {
       if (pending) ticked = pending;
       pending = null;
     };
-    const fly = new FlyController(r as unknown as FlyRenderer);
+    const fly = new FlyController(r as unknown as FlyRenderer, { speed: 500 });
     fly.look(40, 0);
     fly.look(30, 10);
     fly.look(30, 10);
@@ -163,11 +250,11 @@ describe("FlyController", () => {
 
   it("writes a look with the speed last set, not the pose's older one", () => {
     const { fly, r, pose } = setup(500);
-    // The pose still has the speed from before the height set it.
+    // The pose still has the speed from before it was set.
     expect(pose().speed).toBe(1);
-    expect(r.setSpeed).toHaveBeenLastCalledWith(speedFor(500));
+    fly.setSpeed(300);
     fly.look(10, 0);
-    expect(r.setCamera).toHaveBeenLastCalledWith(expect.objectContaining({ speed: speedFor(500) }), { ride: true });
+    expect(r.setCamera).toHaveBeenLastCalledWith(expect.objectContaining({ speed: 300 }), { ride: true });
   });
 
   it("turns with the arrow keys each frame until let go, without a flight input", () => {
@@ -218,7 +305,7 @@ describe("attachFly", () => {
     const input = document.createElement("input");
     el.appendChild(input);
     document.body.appendChild(el);
-    const f = { keyDown: vi.fn((c: string) => c === "KeyW"), keyUp: vi.fn(() => true), look: vi.fn(), clear: vi.fn() };
+    const f = { keyDown: vi.fn((c: string) => c === "KeyW"), keyUp: vi.fn(() => true), look: vi.fn(), wheel: vi.fn(), clear: vi.fn() };
     const detach = attachFly(el, f);
     return { el, input, f, detach };
   }
@@ -238,6 +325,18 @@ describe("attachFly", () => {
     el.dispatchEvent(new FocusEvent("blur"));
     expect(f.clear).toHaveBeenCalled();
     document.removeEventListener("keydown", page);
+    detach();
+    el.remove();
+  });
+
+  it("changes the speed with the wheel over the view, kept from the page", () => {
+    const { el, input, f, detach } = mount();
+    const e = new WheelEvent("wheel", { deltaY: -100, deltaMode: 0, bubbles: true, cancelable: true });
+    el.dispatchEvent(e);
+    expect(f.wheel).toHaveBeenCalledWith(-1);
+    expect(e.defaultPrevented).toBe(true);
+    input.dispatchEvent(new WheelEvent("wheel", { deltaY: 100, bubbles: true, cancelable: true }));
+    expect(f.wheel).toHaveBeenCalledTimes(1);
     detach();
     el.remove();
   });

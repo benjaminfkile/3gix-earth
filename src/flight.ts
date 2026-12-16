@@ -121,9 +121,10 @@ const browserClock: Clock = {
 /**
  * Flies the camera from where it is to a place in `FLIGHT_SECONDS`, one
  * `setCamera` per frame. Returns a stop function; a stopped flight leaves
- * the camera where it got to.
+ * the camera where it got to. `done` is called when the flight arrives
+ * (not when it is stopped).
  */
-export function fly(r: FlightRenderer, to: Place, clock: Clock = browserClock, seconds = FLIGHT_SECONDS): () => void {
+export function fly(r: FlightRenderer, to: Place, clock: Clock = browserClock, seconds = FLIGHT_SECONDS, done?: () => void): () => void {
   const pose = r.getCamera();
   const from = readoutOf(r, pose);
   const start = clock.now();
@@ -132,6 +133,7 @@ export function fly(r: FlightRenderer, to: Place, clock: Clock = browserClock, s
     const t = Math.min(1, (clock.now() - start) / (seconds * 1000));
     r.setCamera(poseOf(r, flightAt(from, to, t), r.getCamera().speed), RIDE);
     cancel = t < 1 ? clock.frame(step) : null;
+    if (t >= 1) done?.();
   };
   step();
   return () => {

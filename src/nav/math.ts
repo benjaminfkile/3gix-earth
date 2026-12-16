@@ -5,8 +5,8 @@ import type { Pose, Vec3 } from "3gix-renderer";
 import { enu, headingTilt, orientationFrom, rotate, type Quat } from "../geo/enu";
 import { fromPosition, rad, toPosition, unit } from "../geo/wgs84";
 
-/** The camera never goes below the ground plus this, meters. */
-export const CLEARANCE = 2;
+/** The camera never goes below the ground plus this, meters (6 feet): the height walked at. */
+export const CLEARANCE = 1.8288;
 /** Tilt range: from 5 degrees below level to straight down. */
 export const MIN_TILT = rad(5);
 export const MAX_TILT = Math.PI / 2;
@@ -18,11 +18,6 @@ const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const len = (a: Vec3): number => Math.hypot(a[0], a[1], a[2]);
 
 export const clampTilt = (t: number): number => Math.min(MAX_TILT, Math.max(MIN_TILT, t));
-
-/** Movement speed for a height above the ground, meters per second: the same feel at 50 m and at 500 km. */
-export function speedFor(heightAboveGround: number): number {
-  return Math.max(1, heightAboveGround);
-}
 
 /** The pose raised, if needed, to the ground (`elevation` above the ellipsoid) plus the clearance. Orientation kept. */
 export function withClearance(pose: Pose, elevation: number): Pose {

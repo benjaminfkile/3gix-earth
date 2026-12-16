@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Pose, Vec3 } from "3gix-renderer";
 import { headingTilt, orientationFrom, type Quat } from "../geo/enu";
 import { fromPosition, rad, toPosition } from "../geo/wgs84";
-import { CLEARANCE, FLAT_HEIGHT, MAX_NOTCHES, MIN_TILT, TILT_HEIGHT, ease, orbit, pan, pixelRay, raySphere, rotationBetween, speedFor, wheelNotches, withClearance, zoomTilt, zoomToward } from "./math";
+import { CLEARANCE, FLAT_HEIGHT, MAX_NOTCHES, MIN_TILT, TILT_HEIGHT, ease, orbit, pan, pixelRay, raySphere, rotationBetween, wheelNotches, withClearance, zoomTilt, zoomToward } from "./math";
 import { rotate } from "../geo/enu";
 
 const dist = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
@@ -67,12 +67,6 @@ describe("nav math", () => {
     const raised = withClearance(pose, 100);
     expect(fromPosition(raised.position).height).toBeCloseTo(100 + CLEARANCE, 6);
     expect(withClearance(pose, 10)).toBe(pose);
-  });
-
-  it("speed follows the height", () => {
-    expect(speedFor(50)).toBe(50);
-    expect(speedFor(500_000)).toBe(500_000);
-    expect(speedFor(0)).toBe(1);
   });
 
   it("eases from 0 to 1", () => {

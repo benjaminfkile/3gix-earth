@@ -235,27 +235,43 @@ describe("EarthApp", () => {
     mock.renderer.surfaceHeight.mockReturnValue(null);
   });
 
-  it("switches to Fly mode and back from the toolbar, remembered, never moving the camera and clearing the flight input", async () => {
+  it("switches between walking (Earth) and Fly from the toolbar, remembered, each with its own speed", async () => {
     serveConfig({ apiKey: "key", spaceId: "space", buildId: "", mapsKey: "" });
     const { unmount } = render(<EarthApp />);
     const view = (await screen.findByTestId("gx")).parentElement as HTMLElement;
     act(() => mock.props?.onReady?.(mock.renderer as never));
     mock.renderer.setCamera.mockClear();
     expect(screen.getByRole("button", { name: "Earth" })).toHaveProperty("ariaPressed", "true");
+    // Earth mode walks at its own speed.
+    expect(mock.renderer.setSpeed).toHaveBeenLastCalledWith(5);
+    expect(screen.getByText("Speed 5.0 m/s")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Fly" }));
     expect(window.localStorage.getItem("gx-earth.mode")).toBe("fly");
-    expect(mock.renderer.setSpeed).toHaveBeenCalled();
+    expect(mock.renderer.setSpeed).toHaveBeenLastCalledWith(500);
+    expect(screen.getByText("Speed 500 m/s")).toBeTruthy();
     fireEvent.keyDown(view, { code: "KeyW" });
     expect(mock.renderer.setFlightInput).toHaveBeenLastCalledWith({ move: [0, 0, -1], look: [0, 0, 0], boost: false });
+    // The wheel over the view changes the speed, shown and remembered for the mode.
+    fireEvent.wheel(view, { deltaY: -100 });
+    expect(mock.renderer.setSpeed).toHaveBeenLastCalledWith(625);
+    expect(screen.getByText("Speed 625 m/s")).toBeTruthy();
+    expect(window.localStorage.getItem("gx-earth.speed.fly")).toBe("625");
 
     fireEvent.click(screen.getByRole("button", { name: "Earth" }));
     expect(mock.renderer.setFlightInput).toHaveBeenLastCalledWith(null);
     expect(window.localStorage.getItem("gx-earth.mode")).toBe("earth");
-    // Keys do nothing in Earth mode.
-    mock.renderer.setFlightInput.mockClear();
+    expect(mock.renderer.setSpeed).toHaveBeenLastCalledWith(5);
+    // The same keys walk: forward is level, not along the view.
     fireEvent.keyDown(view, { code: "KeyW" });
+    const sent = mock.renderer.setFlightInput.mock.calls.at(-1)?.[0] as unknown as { move: number[] };
+    expect(Math.hypot(sent.move[1], sent.move[2])).toBeCloseTo(1, 9);
+    // The up and down keys do nothing on foot.
+    fireEvent.keyUp(view, { code: "KeyW" });
+    mock.renderer.setFlightInput.mockClear();
+    fireEvent.keyDown(view, { code: "KeyE" });
     expect(mock.renderer.setFlightInput).not.toHaveBeenCalled();
+    // No ground has loaded under the camera, so it is not moved.
     expect(mock.renderer.setCamera).not.toHaveBeenCalled();
     unmount();
 
@@ -312,7 +328,7 @@ describe("EarthApp", () => {
     expect(stored[0].place.height).toBeCloseTo(3000, 6);
     expect(deg(stored[0].place.heading)).toBeCloseTo(90, 9);
     fireEvent.click(screen.getByText("Spot"));
-    expect(flights.fly).toHaveBeenCalledWith(mock.renderer, stored[0].place);
+    expect(flights.fly).toHaveBeenCalledWith(mock.renderer, stored[0].place, undefined, undefined, expect.any(Function));
   });
 
   it("sets the time from the slider at the camera's longitude, plays, pauses, and goes to now", async () => {

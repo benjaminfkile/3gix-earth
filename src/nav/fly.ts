@@ -1,6 +1,10 @@
-// Fly mode (design section 4): free flight through `setFlightInput` and
-// `setSpeed`. Keys, the touch joystick, and the boost button are turned into
-// one held flight input for moving (`move` and `boost`, never `look`).
+// Both navigation modes (design section 4), through `setFlightInput` and
+// `setSpeed`: Fly mode is free flight that stops at the ground clearance;
+// Earth mode walks, the camera held at the clearance above the ground and
+// moving level whatever the tilt. The speed is the one the person set (the
+// wheel or the slider), not taken from the height. Keys, the touch
+// joystick, and the boost button are turned into one held flight input for
+// moving (`move` and `boost`, never `look`).
 // Looking (arrow keys, mouse, finger) is applied here instead: heading and
 // tilt are kept as state, heading turns about the local vertical and tilt
 // about the camera's right axis, and the orientation is written with
@@ -13,9 +17,9 @@ import type { FlightInput, Pose, Renderer, Vec3 } from "3gix-renderer";
 import { EARTH_FRAME, RIDE } from "../earth";
 import { headingTilt, type Quat } from "../geo/enu";
 import { groundUnder } from "../geo/ground";
-import { fromPosition, rad } from "../geo/wgs84";
+import { fromPosition, rad, toPosition } from "../geo/wgs84";
 import { turned } from "../view";
-import { speedFor, withClearance } from "./math";
+import { CLEARANCE, wheelNotches, withClearance } from "./math";
 
 /** Arrow keys turn this much each animation frame (about 1.2 radians a second at 60 frames a second). */
 export const KEY_LOOK = 0.02;
@@ -23,6 +27,16 @@ export const KEY_LOOK = 0.02;
 export const DRAG_LOOK = 0.003;
 /** Looking up or down stops short of straight up or down. */
 export const MAX_LOOK_TILT = rad(89);
+
+/** The speed a person can set, meters per second. */
+export const MIN_SPEED = 0.5;
+export const MAX_SPEED = 1_000_000;
+/** One wheel notch multiplies the speed by this (up faster, down slower). */
+export const WHEEL_SPEED = 1.25;
+/** Walking: a height off the clearance by more than this is put back, meters. */
+const PIN_SLACK = 1e-3;
+
+export const clampSpeed = (v: number): number => (Number.isFinite(v) ? Math.min(MAX_SPEED, Math.max(MIN_SPEED, v)) : MIN_SPEED);
 
 /** The keys Fly mode reads (`KeyboardEvent.code`). */
 export const FLY_KEYS = new Set([
@@ -55,17 +69,26 @@ const ZERO: Stick = { x: 0, y: 0 };
  * boost button. Camera axes: +x right, +y up, -z forward (the camera looks
  * along its -z). `look` is always zero: looking is applied with `setCamera`
  * (see `arrowLook`).
+ *
+ * With `walkTilt` (the camera's tilt, radians below level) the input walks:
+ * the up and down keys do nothing, and forward and back move level along
+ * the heading instead of along the view, so looking down does not slow the
+ * walk or push into the ground.
  */
-export function flightInput(keys: ReadonlySet<string>, stick: Stick = ZERO, boostButton = false): FlightInput {
+export function flightInput(keys: ReadonlySet<string>, stick: Stick = ZERO, boostButton = false, walkTilt?: number): FlightInput {
   const k = (code: string) => (keys.has(code) ? 1 : 0);
   const clamp = (v: number) => Math.max(-1, Math.min(1, v));
   const s = stickVector(stick);
-  const move: Vec3 = [
-    clamp(k("KeyD") - k("KeyA") + s.x),
-    clamp(Math.min(1, k("KeyE") + k("Space")) - Math.min(1, k("KeyQ") + k("KeyC"))),
-    clamp(k("KeyS") - k("KeyW") + s.y),
-  ];
-  return { move, look: [0, 0, 0], boost: boostButton || keys.has("ShiftLeft") || keys.has("ShiftRight") };
+  const boost = boostButton || keys.has("ShiftLeft") || keys.has("ShiftRight");
+  const x = clamp(k("KeyD") - k("KeyA") + s.x);
+  const z = clamp(k("KeyS") - k("KeyW") + s.y);
+  if (walkTilt !== undefined) {
+    // The level direction ahead, in camera axes: (0, sin tilt, -cos tilt).
+    const move: Vec3 = z === 0 ? [x, 0, 0] : [x, -z * Math.sin(walkTilt), z * Math.cos(walkTilt)];
+    return { move, look: [0, 0, 0], boost };
+  }
+  const move: Vec3 = [x, clamp(Math.min(1, k("KeyE") + k("Space")) - Math.min(1, k("KeyQ") + k("KeyC"))), z];
+  return { move, look: [0, 0, 0], boost };
 }
 
 /** The turn the held arrow keys make in one frame: heading (radians, positive right) and tilt (radians, positive down). */
@@ -103,12 +126,33 @@ const animationFrame: FrameScheduler = (fn) => {
 
 const ARROWS = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"];
 
+export interface FlyOptions {
+  /** Walk (Earth mode): held at the clearance above the ground. Default false (Fly mode). */
+  walk?: boolean;
+  /** The speed to start with, meters per second. */
+  speed: number;
+  /** The wheel changed the speed. */
+  onSpeed?: (speed: number) => void;
+}
+
 export class FlyController {
   private keys = new Set<string>();
   private stick: Stick = ZERO;
   private boost = false;
-  private speed = 0;
+  private speed: number;
+  private readonly walk: boolean;
+  private readonly onSpeed: ((speed: number) => void) | undefined;
   private sent: FlightInput | null = null;
+  /** Walking: the tilt the flight input sent was built for. */
+  private sentTilt = 0;
+  /** While held (a flight to a place runs) the camera is left alone. */
+  private held = false;
+  /**
+   * The last move `onCamera` made for the ground: the position the tick
+   * gave and the one written instead. A look before the next tick starts
+   * from the tick's pose, so it takes the written position.
+   */
+  private moved: { from: Vec3; to: Vec3 } | null = null;
   /**
    * The look state, the orientation last written from it, and the
    * orientation the camera had when it was written (both null until the
@@ -122,27 +166,72 @@ export class FlyController {
 
   constructor(
     private readonly r: FlyRenderer,
+    options: FlyOptions,
     private readonly frame: FrameScheduler = animationFrame,
   ) {
+    this.walk = options.walk ?? false;
+    this.onSpeed = options.onSpeed;
+    this.speed = clampSpeed(options.speed);
+    r.setSpeed(this.speed);
     const pose = r.getCamera();
-    if (pose.frameId === EARTH_FRAME) this.updateSpeed(pose);
+    if (pose.frameId === EARTH_FRAME) this.onCamera(pose);
   }
 
-  /** The `camera` event: ground clearance and speed from height. */
+  /**
+   * The `camera` event. Flying: a pose under the clearance is lifted to it,
+   * and nothing else slows or stops the flight. Walking: the camera is put
+   * at the clearance above the ground, up or down, once the ground there
+   * has loaded (until then only lifted, as in flight).
+   */
   onCamera(pose: Pose): void {
-    if (pose.frameId !== EARTH_FRAME) return;
-    const ground = groundUnder(this.r, pose.position).elevation;
-    const safe = withClearance(pose, ground);
-    if (safe !== pose) this.r.setCamera(safe, RIDE);
-    this.updateSpeed(safe, ground);
+    if (pose.frameId !== EARTH_FRAME || this.held) return;
+    const ground = groundUnder(this.r, pose.position);
+    let safe = withClearance(pose, ground.elevation);
+    if (this.walk && ground.loaded) {
+      const g = fromPosition(pose.position);
+      const height = ground.elevation + CLEARANCE;
+      if (Math.abs(g.height - height) > PIN_SLACK) safe = { ...pose, position: toPosition({ lat: g.lat, lon: g.lon, height }) };
+      else safe = pose;
+    }
+    if (safe !== pose) {
+      this.moved = { from: pose.position, to: safe.position };
+      this.r.setCamera({ ...safe, speed: this.speed }, RIDE);
+    }
+    if (this.walk && this.sent !== null) {
+      const { tilt } = headingTilt(safe.position, safe.orientation as Quat);
+      if (Math.abs(tilt - this.sentTilt) > 1e-6) this.send();
+    }
   }
 
-  private updateSpeed(pose: Pose, ground = groundUnder(this.r, pose.position).elevation): void {
-    const speed = speedFor(fromPosition(pose.position).height - ground);
-    // Only when it changes by more than 1 percent: the camera event comes every tick in flight.
-    if (Math.abs(speed - this.speed) <= 0.01 * this.speed) return;
-    this.speed = speed;
-    this.r.setSpeed(speed);
+  /** Holds the camera's own moves (ground clearance, walking height) while something else flies it. */
+  hold(on: boolean): void {
+    if (this.held === on) return;
+    this.held = on;
+    if (!on) {
+      const pose = this.r.getCamera();
+      if (pose.frameId === EARTH_FRAME) this.onCamera(pose);
+    }
+  }
+
+  /** The set speed, meters per second. */
+  getSpeed(): number {
+    return this.speed;
+  }
+
+  /** Sets the speed (the slider), kept inside the limits. */
+  setSpeed(speed: number): void {
+    const v = clampSpeed(speed);
+    if (v === this.speed) return;
+    this.speed = v;
+    this.r.setSpeed(v);
+  }
+
+  /** Wheel notches, down positive: up goes faster, down slower. */
+  wheel(notches: number): void {
+    if (!Number.isFinite(notches) || notches === 0) return;
+    const before = this.speed;
+    this.setSpeed(this.speed * WHEEL_SPEED ** -notches);
+    if (this.speed !== before) this.onSpeed?.(this.speed);
   }
 
   /** A key went down; true when Fly mode uses it. */
@@ -204,8 +293,10 @@ export class FlyController {
    * the old speed back.
    */
   turn(dHeading: number, dTilt: number): void {
-    const pose = this.r.getCamera();
+    let pose = this.r.getCamera();
     if (pose.frameId !== EARTH_FRAME) return;
+    const m = this.moved;
+    if (m && pose.position.every((v, i) => v === m.from[i])) pose = { ...pose, position: m.to };
     const q = pose.orientation as Quat;
     const same = (a: Quat | null) => a !== null && q.every((v, i) => v === a[i]);
     if (!same(this.written) && !same(this.writtenOver)) {
@@ -219,7 +310,8 @@ export class FlyController {
     const next = turned(pose, this.heading, this.tilt);
     this.written = next.orientation as Quat;
     this.writtenOver = q;
-    this.r.setCamera(this.speed > 0 ? { ...next, speed: this.speed } : next, RIDE);
+    this.r.setCamera({ ...next, speed: this.speed }, RIDE);
+    if (this.walk && this.sent !== null) this.send(this.tilt);
   }
 
   /** Lets go of every key, the stick, and boost, and clears the renderer's flight input. */
@@ -233,8 +325,15 @@ export class FlyController {
     this.r.setFlightInput(null);
   }
 
-  private send(): void {
-    const f = flightInput(this.keys, this.stick, this.boost);
+  /** Sends the held input; walking, built for `tilt` (the pose's when not given). */
+  private send(tilt?: number): void {
+    let walkTilt: number | undefined;
+    if (this.walk) {
+      const pose = this.r.getCamera();
+      walkTilt = tilt ?? headingTilt(pose.position, pose.orientation as Quat).tilt;
+      this.sentTilt = walkTilt;
+    }
+    const f = flightInput(this.keys, this.stick, this.boost, walkTilt);
     if (idle(f)) {
       if (this.sent !== null) {
         this.sent = null;
@@ -256,15 +355,18 @@ export interface FlyInput {
   keyDown(code: string): boolean;
   keyUp(code: string): boolean;
   look(dx: number, dy: number): void;
+  /** Wheel notches (`wheelNotches`), down positive. */
+  wheel(notches: number): void;
   clear(): void;
 }
 
 /**
- * Fly mode's listeners on the view's container `el`. Keys count only while
+ * The listeners of both modes on the view's container `el`. Keys count only while
  * the view itself has focus (not a box or button placed over it), and the
  * keys used are kept from the page. A mouse click takes pointer lock where
  * supported, then mouse moves look; otherwise (and for touch) dragging on
- * the view looks. Losing focus lets go of everything.
+ * the view looks. The wheel over the view changes the speed. Losing focus
+ * lets go of everything.
  */
 export function attachFly(el: HTMLElement, f: FlyInput): () => void {
   const prevTabIndex = el.getAttribute("tabindex");
@@ -318,12 +420,18 @@ export function attachFly(el: HTMLElement, f: FlyInput): () => void {
   const menu = (e: Event) => {
     if (onView(e.target)) e.preventDefault();
   };
+  const wheel = (e: WheelEvent) => {
+    if (!onView(e.target)) return;
+    e.preventDefault();
+    f.wheel(wheelNotches(e.deltaY, e.deltaMode));
+  };
 
   el.addEventListener("keydown", keydown);
   el.addEventListener("keyup", keyup);
   el.addEventListener("blur", blur);
   el.addEventListener("pointerdown", down);
   el.addEventListener("contextmenu", menu);
+  el.addEventListener("wheel", wheel, { passive: false });
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
   window.addEventListener("pointercancel", up);
@@ -333,6 +441,7 @@ export function attachFly(el: HTMLElement, f: FlyInput): () => void {
     el.removeEventListener("blur", blur);
     el.removeEventListener("pointerdown", down);
     el.removeEventListener("contextmenu", menu);
+    el.removeEventListener("wheel", wheel);
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);
     window.removeEventListener("pointercancel", up);

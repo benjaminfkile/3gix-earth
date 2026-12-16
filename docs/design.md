@@ -45,19 +45,20 @@ Nothing that names a machine, an address, or a key is committed. The dev server 
 The camera never moves by itself in the renderer. This app moves it with `setCamera` and `setFlightInput`, and may animate it (for example a flight to a search result). Every placement uses `setCamera(pose, { ride: true })`, so the camera keeps its place in Earth's axes while Earth spins and moves along its orbit; a free camera would stay put in space and drift off.
 
 Common to both modes:
-- **Ground clearance.** The camera never goes below the ground plus 2 m. The ground under the camera comes from `surfaceHeight(4, direction)`; when no tile is loaded, the reference ellipsoid is the ground.
-- **Speed follows height.** Movement speed scales with the height above the ground, so motion feels the same at 50 m and at 500 km.
-- Switching modes never moves the camera.
+- **Ground clearance.** The camera never goes below the ground plus 6 feet (1.83 m). It is a hard stop: nothing slows the camera as it nears the ground. The ground under the camera comes from `surfaceHeight(4, direction)`; when no tile is loaded, the reference ellipsoid is the ground.
+- **The speed is set by the person**, not taken from the height: the mouse wheel over the view (each notch a factor of 1.25) or the speed slider, from 0.5 m/s to 1000 km/s. Shift (or the boost button) is ten times the set speed. Each mode remembers its own speed (local storage); Earth mode starts at 5 m/s and Fly mode at 500 m/s.
+- **The same controls.** Keyboard: W/S forward and back, A/D left and right, arrow keys or the mouse to look (pointer lock on click where supported, dragging otherwise), Shift to boost. Touch: a virtual joystick at the lower left moves; dragging anywhere else looks; a boost button.
+- Uses `setFlightInput` and `setSpeed`; looking and the ground are written with `setCamera`.
+- A flight to a place (search, a bookmark) owns the camera until it arrives or is stopped.
 
-**Earth mode** (the default), like a digital globe:
-- Mouse: left drag pans (the grabbed ground point stays under the pointer, using `raycast`); wheel zooms toward the point under the pointer; right drag (or Ctrl + left drag) tilts and turns around the point at the screen center; double click flies toward the point.
-- Touch: one finger pans; pinch zooms toward the fingers' midpoint; two finger twist turns; two finger vertical drag tilts; double tap zooms in.
-- Tilt range from straight down (90 degrees below level) to 5 degrees below level.
+**Earth mode** (the default), walking:
+- The camera is held 6 feet above the ground under it, up hill and down, once the ground there has loaded. Switching to Earth mode from a height brings the camera down to the ground, and so does arriving from a flight to a place.
+- Forward and back move level along the heading whatever the tilt, so looking down does not slow the walk.
+- There are no up and down keys.
 
 **Fly mode**, free flight:
-- Keyboard: W/S forward and back, A/D left and right, E/Q (and Space/C) up and down, arrow keys or mouse drag to look, Shift to boost. Pointer lock on click where supported.
-- Touch: a virtual joystick at the lower left moves; dragging anywhere else looks; a boost button.
-- Uses `setFlightInput` and `setSpeed`.
+- Movement follows the view, and E/Q (and Space/C) move up and down.
+- The camera flies anywhere down to the ground clearance and stops there.
 
 A toggle in the toolbar switches modes; the choice is remembered (local storage).
 

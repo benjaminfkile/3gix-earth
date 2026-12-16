@@ -1,11 +1,12 @@
-// The mode toggle in the toolbar and Fly mode's touch controls: the virtual
-// joystick at the lower left and the boost button (design section 4).
+// The mode toggle in the toolbar, the speed slider, and the touch controls:
+// the virtual joystick at the lower left and the boost button (design
+// section 4).
 
 import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { Box, Button, ToggleButton, ToggleButtonGroup } from "@mui/material";
+import { Box, Button, Paper, Slider, ToggleButton, ToggleButtonGroup, Typography } from "@mui/material";
 import { styled } from "@mui/material/styles";
 import type { NavMode } from "./mode";
-import { stickVector, type Stick } from "./nav/fly";
+import { MAX_SPEED, MIN_SPEED, clampSpeed, stickVector, type Stick } from "./nav/fly";
 import { inset } from "./controls";
 
 export function ModeToggle({ mode, onChange }: { mode: NavMode; onChange: (m: NavMode) => void }) {
@@ -21,6 +22,37 @@ export function ModeToggle({ mode, onChange }: { mode: NavMode; onChange: (m: Na
       <ToggleButton value="earth">Earth</ToggleButton>
       <ToggleButton value="fly">Fly</ToggleButton>
     </ToggleButtonGroup>
+  );
+}
+
+/** A speed for display: meters or kilometers per second. */
+export function formatSpeed(v: number): string {
+  if (v >= 1000) return `${(v / 1000).toFixed(v >= 100_000 ? 0 : 1)} km/s`;
+  return `${v.toFixed(v >= 10 ? 0 : 1)} m/s`;
+}
+
+/**
+ * The speed of the current mode: a slider on a logarithmic scale (each step
+ * the same factor), showing the value the wheel also changes.
+ */
+export function SpeedControl({ speed, onSpeed }: { speed: number; onSpeed: (v: number) => void }) {
+  return (
+    <Paper sx={{ position: "absolute", right: inset.right(8), top: inset.top(176), width: 168, px: 1.5, pt: 0.5, opacity: 0.9 }}>
+      <Typography variant="caption" sx={{ fontFamily: "monospace" }}>
+        Speed {formatSpeed(speed)}
+      </Typography>
+      <Slider
+        size="small"
+        aria-label="speed"
+        min={Math.log10(MIN_SPEED)}
+        max={Math.log10(MAX_SPEED)}
+        step={0.01}
+        value={Math.log10(clampSpeed(speed))}
+        onChange={(_, v) => onSpeed(clampSpeed(10 ** (v as number)))}
+        // Back to the view, so the keys fly again without a click.
+        onChangeCommitted={() => (document.activeElement as HTMLElement | null)?.blur?.()}
+      />
+    </Paper>
   );
 }
 

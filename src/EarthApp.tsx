@@ -22,11 +22,9 @@ import { PlaceSearch, SearchBox, type FoundPlace } from "./search";
 import { BookmarksPanel } from "./BookmarksPanel";
 import { addBookmark, loadBookmarks, removeBookmark, renameBookmark, saveBookmarks, type Bookmark } from "./bookmarks";
 import { fly, framing } from "./flight";
-import { NavController } from "./nav/controller";
-import { attachInput } from "./nav/input";
 import { FlyController, attachFly } from "./nav/fly";
-import { BoostButton, Joystick, ModeToggle } from "./flyControls";
-import { loadMode, saveMode, type NavMode } from "./mode";
+import { BoostButton, Joystick, ModeToggle, SpeedControl } from "./flyControls";
+import { loadMode, loadSpeed, saveMode, saveSpeed, type NavMode } from "./mode";
 import {
   debugFromSearch,
   debugView,
@@ -96,14 +94,31 @@ export default function EarthApp() {
   const [message, setMessage] = useState<string | null>(null);
   const rendererRef = useRef<Renderer | null>(null);
   const [renderer, setRenderer] = useState<Renderer | null>(null);
-  const navRef = useRef<NavController | null>(null);
   const flyRef = useRef<FlyController | null>(null);
   const [mode, setModeState] = useState<NavMode>(() => loadMode());
+  // Each mode's own speed, set by the wheel or the slider.
+  const [navSpeed, setNavSpeedState] = useState(() => loadSpeed(mode));
   const setMode = useCallback((m: NavMode) => {
     setModeState(m);
     saveMode(m);
+    setNavSpeedState(loadSpeed(m));
   }, []);
-  // The touch controls: on touch devices or narrow screens, in Fly mode.
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  /** The wheel changed the speed: shown and remembered. */
+  const onNavSpeed = useCallback((v: number) => {
+    setNavSpeedState(v);
+    saveSpeed(modeRef.current, v);
+  }, []);
+  /** The slider. */
+  const setNavSpeed = useCallback(
+    (v: number) => {
+      flyRef.current?.setSpeed(v);
+      onNavSpeed(v);
+    },
+    [onNavSpeed],
+  );
+  // The touch controls: on touch devices or narrow screens.
   const coarse = useMediaQuery("(pointer: coarse)");
   const narrow = useMediaQuery(NARROW);
   const [time, setTimeState] = useState<TimeState | null>(null);
@@ -223,32 +238,21 @@ export default function EarthApp() {
     setBudget((b) => ({ ...b, value: r.getComputeBudget() }));
   }, []);
 
-  // Navigation (section 4): in Earth mode pointer input on the view and the
-  // controller owning the camera; in Fly mode keys, look, and the touch
-  // controls through the flight input. Switching never moves the camera:
-  // the old mode's cleanup only lets go of its input.
+  // Navigation (section 4): keys, look, the wheel, and the touch controls
+  // through the flight input in both modes. Earth mode walks, held at the
+  // clearance above the ground; Fly mode flies free down to it.
   useEffect(() => {
     const el = viewRef.current;
     if (!renderer || !el) return;
-    if (mode === "fly") {
-      const fly = new FlyController(renderer);
-      flyRef.current = fly;
-      const detach = attachFly(el, fly);
-      return () => {
-        detach();
-        fly.dispose();
-        flyRef.current = null;
-      };
-    }
-    const nav = new NavController(renderer, { size: () => ({ width: el.clientWidth, height: el.clientHeight }) });
-    navRef.current = nav;
-    const detach = attachInput(el, nav);
+    const fly = new FlyController(renderer, { walk: mode === "earth", speed: loadSpeed(mode), onSpeed: onNavSpeed });
+    flyRef.current = fly;
+    const detach = attachFly(el, fly);
     return () => {
       detach();
-      nav.dispose();
-      navRef.current = null;
+      fly.dispose();
+      flyRef.current = null;
     };
-  }, [renderer, mode]);
+  }, [renderer, mode, onNavSpeed]);
 
   // A flight (search result, bookmark) stops when the person takes the
   // camera: any press, wheel, or key on the view, or a mode switch.
@@ -256,7 +260,17 @@ export default function EarthApp() {
     const r = rendererRef.current;
     if (!r) return;
     stopFlight.current?.();
-    stopFlight.current = fly(r, place);
+    // The flight owns the camera until it arrives or is stopped; then the
+    // mode takes it back (walking comes down to the ground there).
+    flyRef.current?.hold(true);
+    const stop = fly(r, place, undefined, undefined, () => {
+      stopFlight.current = null;
+      flyRef.current?.hold(false);
+    });
+    stopFlight.current = () => {
+      stop();
+      flyRef.current?.hold(false);
+    };
   }, []);
   useEffect(() => {
     const el = viewRef.current;
@@ -324,7 +338,6 @@ export default function EarthApp() {
           if (m) console.warn(m);
         }
       }
-      navRef.current?.onCamera(pose);
       flyRef.current?.onCamera(pose);
       throttles.readout.push(pose);
       throttles.url.push(pose);
@@ -417,7 +430,8 @@ export default function EarthApp() {
         />
         <Compass heading={readout?.heading ?? 0} onNorthUp={() => turn((_, t) => [0, t])} onStraightDown={() => turn((h) => [h, Math.PI / 2])} />
         <ModeToggle mode={mode} onChange={setMode} />
-        {mode === "fly" && renderer && (coarse || narrow) && (
+        {renderer && <SpeedControl speed={navSpeed} onSpeed={setNavSpeed} />}
+        {renderer && (coarse || narrow) && (
           <>
             <Joystick onStick={(s) => flyRef.current?.setStick(s)} />
             <BoostButton onBoost={(on) => flyRef.current?.setBoost(on)} />
