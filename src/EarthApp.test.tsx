@@ -34,6 +34,7 @@ const mock = vi.hoisted(() => ({
     setHud: vi.fn(),
     setFlightInput: vi.fn(),
     setSpeed: vi.fn(),
+    setSurfaceClearance: vi.fn(),
   },
 }));
 
@@ -271,7 +272,8 @@ describe("EarthApp", () => {
     mock.renderer.setFlightInput.mockClear();
     fireEvent.keyDown(view, { code: "KeyE" });
     expect(mock.renderer.setFlightInput).not.toHaveBeenCalled();
-    // No ground has loaded under the camera, so it is not moved.
+    // The renderer holds the walk at the clearance; the app never moves the camera for the ground.
+    expect(mock.renderer.setSurfaceClearance).toHaveBeenLastCalledWith(1.8288, { hold: true });
     expect(mock.renderer.setCamera).not.toHaveBeenCalled();
     unmount();
 

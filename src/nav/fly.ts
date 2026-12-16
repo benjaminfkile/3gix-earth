@@ -1,7 +1,9 @@
-// Both navigation modes (design section 4), through `setFlightInput` and
-// `setSpeed`: Fly mode is free flight that stops at the ground clearance;
-// Earth mode walks, the camera held at the clearance above the ground and
-// moving level whatever the tilt. The speed is the one the person set (the
+// Both navigation modes (design section 4), through `setFlightInput`,
+// `setSpeed`, and `setSurfaceClearance`: Fly mode is free flight that stops
+// at the ground clearance; Earth mode walks, the camera held at the
+// clearance above the ground and moving level whatever the tilt. The
+// renderer keeps the clearance in the tick that moves the camera, so no
+// picture shows the camera lower, whatever the speed. The speed is the one the person set (the
 // wheel or the slider), not taken from the height. Keys, the touch
 // joystick, and the boost button are turned into one held flight input for
 // moving (`move` and `boost`, never `look`).
@@ -16,8 +18,7 @@
 import type { FlightInput, Pose, Renderer, Vec3 } from "3gix-renderer";
 import { EARTH_FRAME, RIDE } from "../earth";
 import { headingTilt, type Quat } from "../geo/enu";
-import { groundUnder } from "../geo/ground";
-import { fromPosition, rad, toPosition } from "../geo/wgs84";
+import { rad } from "../geo/wgs84";
 import { turned } from "../view";
 import { CLEARANCE, wheelNotches } from "./math";
 
@@ -33,13 +34,6 @@ export const MIN_SPEED = 0.5;
 export const MAX_SPEED = 1_000_000;
 /** One wheel notch multiplies the speed by this (up faster, down slower). */
 export const WHEEL_SPEED = 1.25;
-/** Boost is this many times the set speed (the renderer's). */
-const BOOST = 10;
-/** The longest a tick moves the camera for, seconds (the renderer's cap on a frame's time). */
-const MAX_TICK_SECONDS = 0.25;
-/** A height off where the ground puts it by more than this is written, meters. */
-const PIN_SLACK = 1e-3;
-
 export const clampSpeed = (v: number): number => (Number.isFinite(v) ? Math.min(MAX_SPEED, Math.max(MIN_SPEED, v)) : MIN_SPEED);
 
 /** The keys Fly mode reads (`KeyboardEvent.code`). */
@@ -114,7 +108,7 @@ export function idle(f: FlightInput): boolean {
 }
 
 /** What Fly mode needs from the renderer. */
-export type FlyRenderer = Pick<Renderer, "setCamera" | "getCamera" | "surfaceHeight" | "setFlightInput" | "setSpeed">;
+export type FlyRenderer = Pick<Renderer, "setCamera" | "getCamera" | "setFlightInput" | "setSpeed" | "setSurfaceClearance">;
 
 /** Runs `fn` before the next frame; returns a cancel. */
 export type FrameScheduler = (fn: () => void) => () => void;
@@ -149,16 +143,8 @@ export class FlyController {
   private sent: FlightInput | null = null;
   /** Walking: the tilt the flight input sent was built for. */
   private sentTilt = 0;
-  /** While held (a flight to a place runs) the camera is left alone. */
+  /** While held (a flight to a place runs) the clearance is off. */
   private held = false;
-  /**
-   * The last move `onCamera` made for the ground: the position the tick
-   * gave and the one written instead. A look before the next tick starts
-   * from the tick's pose, so it takes the written position.
-   */
-  private moved: { from: Vec3; to: Vec3 } | null = null;
-  /** Where the last camera event left the camera (after any move made for the ground), null before the first. */
-  private last: Vec3 | null = null;
   /**
    * The look state, the orientation last written from it, and the
    * orientation the camera had when it was written (both null until the
@@ -179,78 +165,26 @@ export class FlyController {
     this.onSpeed = options.onSpeed;
     this.speed = clampSpeed(options.speed);
     r.setSpeed(this.speed);
-    this.refresh();
+    this.applyClearance();
   }
 
-  /**
-   * The `camera` event. Flying: a pose under the clearance is lifted to it,
-   * and nothing else slows or stops the flight. Walking: the camera is put
-   * at the clearance above the ground, up or down, once the ground there
-   * has loaded (until then only lifted, as in flight).
-   *
-   * A pose written here applies at the next tick, which then moves the
-   * camera on before it is drawn. So while an input is held, the height is
-   * set for the ground where the next tick will leave the camera (this
-   * tick's move again), not for the ground here: without that the picture
-   * is always one tick of slope behind, under the ground on a fast climb.
-   */
+  /** Flying stops at the clearance; walking is held at it. Off while a flight to a place owns the camera. */
+  private applyClearance(): void {
+    this.r.setSurfaceClearance(this.held ? null : CLEARANCE, { hold: this.walk });
+  }
+
+  /** The `camera` event: walking, the held input follows the tilt (something else may have turned the camera). */
   onCamera(pose: Pose): void {
-    this.settle(pose, true);
+    if (pose.frameId !== EARTH_FRAME || !this.walk || this.sent === null) return;
+    const { tilt } = headingTilt(pose.position, pose.orientation as Quat);
+    if (Math.abs(tilt - this.sentTilt) > 1e-6) this.send();
   }
 
-  /** The ground may have changed under a still camera (tiles arrived): the same as `onCamera`, for the current pose. */
-  refresh(): void {
-    const pose = this.r.getCamera();
-    this.settle(pose, false);
-  }
-
-  private settle(pose: Pose, moved: boolean): void {
-    if (pose.frameId !== EARTH_FRAME || this.held) {
-      this.last = null;
-      return;
-    }
-    const here = groundUnder(this.r, pose.position);
-    const g = fromPosition(pose.position);
-    // The lowest the camera may be now, and (walking, on loaded ground) the height it is put at.
-    let floor = here.elevation + CLEARANCE;
-    let pin = this.walk && here.loaded ? floor : null;
-    const last = this.last;
-    if (moved && last && this.sent !== null) {
-      const step: Vec3 = [pose.position[0] - last[0], pose.position[1] - last[1], pose.position[2] - last[2]];
-      const length = Math.hypot(step[0], step[1], step[2]);
-      // A longer step than any flight makes in a tick is a placement, not a move.
-      if (length > 0 && length <= MAX_TICK_SECONDS * BOOST * this.speed + 1) {
-        const ahead: Vec3 = [pose.position[0] + step[0], pose.position[1] + step[1], pose.position[2] + step[2]];
-        const next = groundUnder(this.r, ahead);
-        if (next.loaded) {
-          // The height to have now, so that the same step again ends at the clearance there.
-          const need = next.elevation + CLEARANCE - (fromPosition(ahead).height - g.height);
-          if (pin !== null) pin = need;
-          else floor = Math.max(floor, need);
-        }
-      }
-    }
-    const height = pin ?? Math.max(g.height, floor);
-    let safe = pose;
-    if (Math.abs(g.height - height) > PIN_SLACK) {
-      safe = { ...pose, position: toPosition({ lat: g.lat, lon: g.lon, height }) };
-      this.moved = { from: pose.position, to: safe.position };
-      this.r.setCamera({ ...safe, speed: this.speed }, RIDE);
-    }
-    if (moved) this.last = safe.position;
-    if (this.walk && this.sent !== null) {
-      const { tilt } = headingTilt(safe.position, safe.orientation as Quat);
-      if (Math.abs(tilt - this.sentTilt) > 1e-6) this.send();
-    }
-  }
-
-  /** Holds the camera's own moves (ground clearance, walking height) while something else flies it. */
+  /** Lets something else fly the camera (a flight to a place): the clearance is off until it lets go. */
   hold(on: boolean): void {
     if (this.held === on) return;
     this.held = on;
-    if (!on) {
-      this.refresh();
-    }
+    this.applyClearance();
   }
 
   /** The set speed, meters per second. */
@@ -333,10 +267,8 @@ export class FlyController {
    * the old speed back.
    */
   turn(dHeading: number, dTilt: number): void {
-    let pose = this.r.getCamera();
+    const pose = this.r.getCamera();
     if (pose.frameId !== EARTH_FRAME) return;
-    const m = this.moved;
-    if (m && pose.position.every((v, i) => v === m.from[i])) pose = { ...pose, position: m.to };
     const q = pose.orientation as Quat;
     const same = (a: Quat | null) => a !== null && q.every((v, i) => v === a[i]);
     if (!same(this.written) && !same(this.writtenOver)) {
@@ -387,6 +319,7 @@ export class FlyController {
 
   dispose(): void {
     this.clear();
+    this.r.setSurfaceClearance(null);
   }
 }
 

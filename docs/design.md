@@ -45,14 +45,14 @@ Nothing that names a machine, an address, or a key is committed. The dev server 
 The camera never moves by itself in the renderer. This app moves it with `setCamera` and `setFlightInput`, and may animate it (for example a flight to a search result). Every placement uses `setCamera(pose, { ride: true })`, so the camera keeps its place in Earth's axes while Earth spins and moves along its orbit; a free camera would stay put in space and drift off.
 
 Common to both modes:
-- **Ground clearance.** The camera never goes below the ground plus 6 feet (1.83 m). It is a hard stop: nothing slows the camera as it nears the ground. The ground under the camera comes from `surfaceHeight(4, direction)`; when no tile is loaded, the reference ellipsoid is the ground.
+- **Ground clearance.** The camera never goes below the ground plus 6 feet (1.83 m). It is a hard stop: nothing slows the camera as it nears the ground. The renderer keeps it (`setSurfaceClearance`), in the tick that moves the camera, so no picture shows the camera lower whatever the speed; this app does not write the camera for the ground. The ground under the camera comes from `surfaceHeight(4, direction)`; when no tile is loaded, the reference ellipsoid is the ground.
 - **The speed is set by the person**, not taken from the height: the mouse wheel over the view (each notch a factor of 1.25) or the speed slider, from 0.5 m/s to 1000 km/s. Shift (or the boost button) is ten times the set speed. Each mode remembers its own speed (local storage); Earth mode starts at 5 m/s and Fly mode at 500 m/s.
 - **The same controls.** Keyboard: W/S forward and back, A/D left and right, arrow keys or the mouse to look (pointer lock on click where supported, dragging otherwise), Shift to boost. Touch: a virtual joystick at the lower left moves; dragging anywhere else looks; a boost button.
-- Uses `setFlightInput` and `setSpeed`; looking and the ground are written with `setCamera`.
-- A flight to a place (search, a bookmark) owns the camera until it arrives or is stopped.
+- Uses `setFlightInput`, `setSpeed`, and `setSurfaceClearance`; looking is written with `setCamera`.
+- A flight to a place (search, a bookmark) owns the camera until it arrives or is stopped: the clearance is off for that time.
 
 **Earth mode** (the default), walking:
-- The camera is held 6 feet above the ground under it, up hill and down, once the ground there has loaded. Switching to Earth mode from a height brings the camera down to the ground, and so does arriving from a flight to a place.
+- The camera is held 6 feet above the ground under it, up hill and down (`setSurfaceClearance` with `hold`), once the ground there has loaded. Switching to Earth mode from a height brings the camera down to the ground, and so does arriving from a flight to a place.
 - Forward and back move level along the heading whatever the tilt, so looking down does not slow the walk.
 - There are no up and down keys.
 
